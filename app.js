@@ -58,6 +58,10 @@ let canalCola = null;
 let canalMensajes = null;
 let intervaloBusqueda = null;
 let confirmandoSiguiente = false;
+let parejaAbandono = false;
+let timerEscribiendo = null;
+let ultimoEnvioTyping = 0;
+let parejaVistoEnPresence = false;
 
 function obtenerAreaDeCarrera(carreraNombre, areaManual) {
   if (areaManual) return areaManual;
@@ -69,11 +73,11 @@ function obtenerAreaDeCarrera(carreraNombre, areaManual) {
 
 function escaparHTML(str) {
   return String(str)
-    .replaceAll("&", "&")
-    .replaceAll("<", "<")
-    .replaceAll(">", ">")
-.replaceAll('"', "&quot;")
-    .replaceAll("'", "'");
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function contieneEnlace(texto) {
@@ -86,14 +90,21 @@ async function limpiarSuscripciones() {
     clearInterval(intervaloBusqueda);
     intervaloBusqueda = null;
   }
+  if (timerEscribiendo) {
+    clearTimeout(timerEscribiendo);
+    timerEscribiendo = null;
+  }
   if (canalCola) {
-    await db.removeChannel(canalCola);
+    const c = canalCola;
     canalCola = null;
+    await db.removeChannel(c);
   }
   if (canalMensajes) {
-    await db.removeChannel(canalMensajes);
+    const c = canalMensajes;
     canalMensajes = null;
+    await db.removeChannel(c);
   }
+  parejaVistoEnPresence = false;
 }
 
 // === 1. PANTALLA DE INICIO / ONBOARDING ===
@@ -114,7 +125,7 @@ function renderInicio() {
 
     <div class="card p-5 border-l-4 border-l-emerald-500 bg-gradient-to-r from-emerald-50/80 to-white">
       <h2 class="font-bold text-lg text-emerald-950">La universidad pública debe seguir siempre.</h2>
-      <p class="text-sm text-emerald-900/80 mt-1">Un espacio abierto a estudiantes de universidades públicas y privadas de todo el país para hacer amistad o conocer pareja.</p>
+      <p class="text-sm text-emerald-900/80 mt-1">Un espacio abierto a estudiantes de universidades públicas y privadas de todo el país para hacer amistad, contactos o conocer pareja.</p>
     </div>
 
     <div class="card p-5">
@@ -182,6 +193,7 @@ function renderInicio() {
           <option value="Ambas">Busco: Pareja o Amistad</option>
           <option value="Pareja">Busco: Pareja</option>
           <option value="Amistad">Busco: Amistad</option>
+          <option value="Contactos">Busco: Contactos</option>
         </select>
         <select id="orientacion" class="w-full border border-slate-200 rounded-xl p-3 bg-white">
           <option>Prefiero no decirlo</option>
@@ -269,12 +281,15 @@ async function ejecutarRecuperar() {
   if (data.bloqueado) {
     return alert("Esta cuenta fue suspendida por reportes de convivencia.");
   }
-  if (data.respuesta_secreta.toLowerCase() !== r) {
+  if ((data.respuesta_secreta || "").toLowerCase() !== r) {
     return alert("La respuesta secreta no coincide.");
   }
 
   perfil = data;
   intereses = data.intereses || { libros: [], peliculas: [], hobbies: [], sin_libros: false };
+  intereses.libros = intereses.libros || [];
+  intereses.peliculas = intereses.peliculas || [];
+  intereses.hobbies = intereses.hobbies || [];
   renderLobby();
 }
 
@@ -284,9 +299,24 @@ async function guardarPerfil(e) {
     return alert("Tenés que aceptar las reglas de convivencia para continuar.");
   }
 
+  const edad = Number(document.getElementById("edad").value);
+  const edadMin = Math.max(18, Number(document.getElementById("edadMin").value) || 18);
+  const edadMax = Math.min(35, Number(document.getElementById("edadMax").value) || 35);
+
+  if (edad < 18 || edad > 35) {
+    return alert("La edad debe estar entre 18 y 35 años.");
+  }
+  if (edadMin > edadMax) {
+    return alert("La edad mínima buscada no puede ser mayor que la máxima.");
+  }
+
   const btn = document.getElementById("btnGuardarPerfil");
   btn.disabled = true;
   btn.textContent = "Guardando perfil...";
+  const restaurarBoton = () => {
+    btn.disabled = false;
+    btn.textContent = "Continuar a intereses";
+  };
 
   const uniElegida = document.getElementById("uni").value === "Otra"
     ? (document.getElementById("otraUni").value.trim() || "Otra universidad")
@@ -307,35 +337,39 @@ async function guardarPerfil(e) {
   const nuevoPerfil = {
     username: userClean,
     nombre: document.getElementById("nombre").value.trim(),
-    edad: Number(document.getElementById("edad").value),
+    edad,
     tipo_institucion: document.getElementById("tipo").value,
     universidad: uniElegida,
     carrera: carreraNombre,
     area_carrera: areaCarrera,
     orientacion: document.getElementById("orientacion").value,
     busca: document.getElementById("busca").value,
-    edad_min: Math.max(18, Number(document.getElementById("edadMin").value) || 18),
-    edad_max: Math.min(35, Number(document.getElementById("edadMax").value) || 35),
+    edad_min: edadMin,
+    edad_max: edadMax,
     pregunta_secreta: document.getElementById("pregunta").value.trim(),
     respuesta_secreta: document.getElementById("respuesta").value.trim(),
     intereses
   };
 
-  const { data: existente } = await db
+  const { data: existente, error: errExistente } = await db
     .from("usuarios")
     .select("username, respuesta_secreta, bloqueado")
     .eq("username", userClean)
     .maybeSingle();
 
+  if (errExistente) {
+    console.error(errExistente);
+    restaurarBoton();
+    return alert("Error de Supabase: " + (errExistente.message || JSON.stringify(errExistente)));
+  }
+
   if (existente) {
     if (existente.bloqueado) {
-      btn.disabled = false;
-      btn.textContent = "Continuar a intereses";
+      restaurarBoton();
       return alert("Ese @username está bloqueado.");
     }
-    if (existente.respuesta_secreta.toLowerCase() !== nuevoPerfil.respuesta_secreta.toLowerCase()) {
-      btn.disabled = false;
-      btn.textContent = "Continuar a intereses";
+    if ((existente.respuesta_secreta || "").toLowerCase() !== nuevoPerfil.respuesta_secreta.toLowerCase()) {
+      restaurarBoton();
       return alert("Ese @username ya está en uso. Elegí otro o usá 'Ya tengo cuenta' con tu respuesta secreta.");
     }
   }
@@ -347,8 +381,7 @@ async function guardarPerfil(e) {
     .single();
 
   if (error) {
-    btn.disabled = false;
-    btn.textContent = "Continuar a intereses";
+    restaurarBoton();
     console.error(error);
     return alert("Error de Supabase: " + (error.message || JSON.stringify(error)));
   }
@@ -385,7 +418,7 @@ function renderIntereses() {
           }).join("")}
         </div>
         <div class="flex gap-2 pt-1">
-          <input id="custom_libros" placeholder="Agregar libro propio (máx. 3)" class="flex-1 border border-slate-200 rounded-xl px-3 py-2 text-sm">
+          <input id="custom_libros" placeholder="Agregar libro propio (máx. 3)" maxlength="60" class="flex-1 border border-slate-200 rounded-xl px-3 py-2 text-sm">
           <button type="button" onclick="agregarInteresPropio('libros')" class="border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl px-4 py-2 text-sm font-semibold">Sumar</button>
         </div>
         <div class="flex flex-wrap gap-1.5">
@@ -409,7 +442,7 @@ function renderIntereses() {
           }).join("")}
         </div>
         <div class="flex gap-2 pt-1">
-          <input id="custom_${cat}" placeholder="Agregar interés propio (máx. 3)" class="flex-1 border border-slate-200 rounded-xl px-3 py-2 text-sm">
+          <input id="custom_${cat}" placeholder="Agregar interés propio (máx. 3)" maxlength="60" class="flex-1 border border-slate-200 rounded-xl px-3 py-2 text-sm">
           <button type="button" onclick="agregarInteresPropio('${cat}')" class="border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl px-4 py-2 text-sm font-semibold">Sumar</button>
         </div>
         <div class="flex flex-wrap gap-1.5">
@@ -484,7 +517,7 @@ function renderLobby() {
         </div>
         <button onclick="renderIntereses()" class="border border-indigo-200 bg-indigo-50 text-indigo-700 rounded-xl px-3 py-2 text-xs font-semibold">Editar intereses</button>
       </div>
-      <p class="text-xs text-slate-500 pt-1">Intereses: ${todosIntereses.length ? escaparHTML(todosIntereses.join(", ")) : "Sin etiquetas seleccionadas"}</p>
+      <p class="text-xs text-slate-500 pt-1">Buscando: <strong>${escaparHTML(perfil.busca)}</strong> · Intereses: ${todosIntereses.length ? escaparHTML(todosIntereses.join(", ")) : "Sin etiquetas seleccionadas"}</p>
     </div>
 
     <div class="card p-5 space-y-4">
@@ -541,7 +574,11 @@ function esCompatible(otroUsuario, alcance) {
   if (alcance === "misma" && otroUsuario.universidad !== perfil.universidad) return false;
   if (otroUsuario.edad < perfil.edad_min || otroUsuario.edad > perfil.edad_max) return false;
   if (perfil.edad < otroUsuario.edad_min || perfil.edad > otroUsuario.edad_max) return false;
-  if (perfil.busca !== "Ambas" && otroUsuario.busca !== "Ambas" && perfil.busca !== otroUsuario.busca) return false;
+
+  // "Ambas" es compatible con todo; el resto tiene que coincidir exactamente
+  if (perfil.busca !== "Ambas" && otroUsuario.busca !== "Ambas" && perfil.busca !== otroUsuario.busca) {
+    return false;
+  }
   return true;
 }
 
@@ -559,11 +596,15 @@ async function buscarChatEnVivo(modo) {
 
   await db.from("cola_espera").delete().eq("username", perfil.username);
 
-  const { data: misReportes } = await db
-    .from("reportes")
-    .select("reportado")
-    .eq("reportante", perfil.username);
-  const bloqueadosPorMi = (misReportes || []).map(r => r.reportado);
+  // Usuarios que yo reporté + usuarios que me reportaron a mí: no se cruzan
+  const [{ data: misReportes }, { data: reportesAMi }] = await Promise.all([
+    db.from("reportes").select("reportado").eq("reportante", perfil.username),
+    db.from("reportes").select("reportante").eq("reportado", perfil.username)
+  ]);
+  const excluidos = new Set([
+    ...(misReportes || []).map(r => r.reportado),
+    ...(reportesAMi || []).map(r => r.reportante)
+  ]);
 
   const { data: enCola } = await db
     .from("cola_espera")
@@ -573,13 +614,14 @@ async function buscarChatEnVivo(modo) {
 
   const candidatosValidos = (enCola || []).filter(item => {
     const u = item.usuarios;
-    if (!u || bloqueadosPorMi.includes(u.username)) return false;
+    if (!u || excluidos.has(u.username)) return false;
+    // Si el otro buscaba solo su universidad, tiene que ser la mía
     if (item.alcance === "misma" && u.universidad !== perfil.universidad) return false;
     return esCompatible(u, alcance);
   });
 
   if (candidatosValidos.length > 0) {
-    let elegido = candidatosValidos[0];
+    let elegido;
     if (modo === "afinidad") {
       candidatosValidos.sort((a, b) => calcularAfinidad(b.usuarios) - calcularAfinidad(a.usuarios));
       elegido = candidatosValidos[0];
@@ -640,6 +682,7 @@ async function buscarChatEnVivo(modo) {
     .subscribe();
 
   intervaloBusqueda = setInterval(async () => {
+    if (!miColaId) return;
     const { data: check } = await db
       .from("cola_espera")
       .select("*")
@@ -653,9 +696,13 @@ async function buscarChatEnVivo(modo) {
 }
 
 async function completarMatchEntrante(salaId, parejaUsername, modo) {
-  await limpiarSuscripciones();
-  await db.from("cola_espera").delete().eq("id", miColaId);
+  // Evita que el canal realtime y el polling disparen el match dos veces
+  if (!miColaId) return;
+  const colaId = miColaId;
   miColaId = null;
+
+  await limpiarSuscripciones();
+  await db.from("cola_espera").delete().eq("id", colaId);
 
   const { data: otro } = await db
     .from("usuarios")
@@ -671,21 +718,96 @@ async function completarMatchEntrante(salaId, parejaUsername, modo) {
 }
 
 async function cancelarBusqueda() {
+  const colaId = miColaId;
+  miColaId = null;
   await limpiarSuscripciones();
-  if (miColaId) {
-    await db.from("cola_espera").delete().eq("id", miColaId);
-    miColaId = null;
+  if (colaId) {
+    await db.from("cola_espera").delete().eq("id", colaId);
   }
   renderLobby();
 }
 
 // === 4. SALA DE CHAT EN TIEMPO REAL ===
+function mostrarEscribiendo(activo) {
+  const el = document.getElementById("indicadorEscribiendo");
+  if (!el || parejaAbandono) return;
+  if (activo) {
+    el.textContent = `${parejaActual?.nombre || "La otra persona"} está escribiendo...`;
+    el.classList.remove("hidden");
+  } else {
+    el.textContent = "";
+    el.classList.add("hidden");
+  }
+}
+
+function notificarParejaAbandono() {
+  if (!salaActual || parejaAbandono) return;
+  parejaAbandono = true;
+  mostrarEscribiendo(false);
+
+  const box = document.getElementById("mensajes");
+  if (box && !document.getElementById("avisoAbandonoSala")) {
+    box.insertAdjacentHTML("beforeend", `
+      <div id="avisoAbandonoSala" class="my-2 text-center">
+        <span class="inline-block bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold px-3.5 py-1.5 rounded-full">
+          ${escaparHTML(parejaActual?.nombre || "El otro usuario")} abandonó el chat.
+        </span>
+      </div>
+    `);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  const input = document.getElementById("inputMsg");
+  const btnEnviar = document.getElementById("btnEnviarMsg");
+  if (input) {
+    input.disabled = true;
+    input.placeholder = "El chat finalizó porque la otra persona salió.";
+  }
+  if (btnEnviar) {
+    btnEnviar.disabled = true;
+    btnEnviar.classList.add("opacity-50", "cursor-not-allowed");
+  }
+}
+
+async function emitirSalidaExplicita() {
+  if (!canalMensajes || !salaActual) return;
+  try {
+    await canalMensajes.send({
+      type: "broadcast",
+      event: "user_left",
+      payload: { username: perfil?.username }
+    });
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+window.addEventListener("beforeunload", () => {
+  try {
+    if (salaActual && canalMensajes) {
+      canalMensajes.send({
+        type: "broadcast",
+        event: "user_left",
+        payload: { username: perfil?.username }
+      });
+    }
+    // Si estaba esperando en la cola, intento sacarlo (mejor esfuerzo)
+    if (miColaId) {
+      db.from("cola_espera").delete().eq("id", miColaId);
+    }
+  } catch (e) {
+    console.error(e);
+  }
+});
+
 async function entrarASala(salaId, otroUsuario, modo) {
   await limpiarSuscripciones();
   salaActual = salaId;
   parejaActual = otroUsuario;
   mensajesChat = [];
   confirmandoSiguiente = false;
+  parejaAbandono = false;
+  parejaVistoEnPresence = false;
 
   const misTags = [...(intereses.libros || []), ...(intereses.peliculas || []), ...(intereses.hobbies || [])];
   const intOtro = otroUsuario.intereses || {};
@@ -707,20 +829,60 @@ async function entrarASala(salaId, otroUsuario, modo) {
   }
 
   canalMensajes = db
-    .channel("sala_" + salaId)
+    .channel("sala_" + salaId, {
+      config: {
+        presence: { key: perfil.username }
+      }
+    })
     .on(
       "postgres_changes",
       { event: "INSERT", schema: "public", table: "mensajes", filter: `sala_id=eq.${salaId}` },
       (payload) => {
         if (!mensajesChat.some(m => m.id === payload.new.id)) {
           mensajesChat.push(payload.new);
+          mostrarEscribiendo(false);
           actualizarListaMensajes();
         }
       }
     )
-    .subscribe();
+    .on(
+      "broadcast",
+      { event: "typing" },
+      (payload) => {
+        if (payload?.payload?.username && payload.payload.username !== perfil.username) {
+          mostrarEscribiendo(true);
+          if (timerEscribiendo) clearTimeout(timerEscribiendo);
+          timerEscribiendo = setTimeout(() => mostrarEscribiendo(false), 2200);
+        }
+      }
+    )
+    .on(
+      "broadcast",
+      { event: "user_left" },
+      (payload) => {
+        if (payload?.payload?.username && payload.payload.username !== perfil.username) {
+          notificarParejaAbandono();
+        }
+      }
+    )
+    .on("presence", { event: "sync" }, () => {
+      if (!canalMensajes || !parejaActual) return;
+      const state = canalMensajes.presenceState();
+      const hayPareja = Boolean(state[parejaActual.username] && state[parejaActual.username].length > 0);
+      if (hayPareja) {
+        parejaVistoEnPresence = true;
+      } else if (parejaVistoEnPresence && !parejaAbandono) {
+        notificarParejaAbandono();
+      }
+    })
+    .subscribe(async (status) => {
+      if (status === "SUBSCRIBED" && canalMensajes) {
+        await canalMensajes.track({ username: perfil.username, online_at: new Date().toISOString() });
+      }
+    });
 
   intervaloBusqueda = setInterval(async () => {
+    if (!salaActual) return;
     const { data: ultimos } = await db
       .from("mensajes")
       .select("*")
@@ -759,44 +921,63 @@ function renderChat(comunes = [], areaComun = [], modo = "afinidad") {
 
     <div id="mensajes" class="flex-1 p-4 space-y-3 overflow-y-auto"></div>
 
+    <div id="indicadorEscribiendo" class="hidden px-4 py-1.5 text-xs italic text-indigo-600 bg-indigo-50/50 border-t border-indigo-100"></div>
+
     <div id="avisoLink" class="hidden px-4 py-2 bg-amber-50 text-amber-900 text-xs font-medium border-t border-amber-200">
       No está permitido enviar enlaces o URLs en Campux.
     </div>
 
     <form onsubmit="enviarMensaje(event)" class="p-3 border-t flex gap-2 bg-white">
-      <input id="inputMsg" autocomplete="off" maxlength="1000" placeholder="Escribí un mensaje de texto (sin links)..." class="flex-1 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500">
-      <button class="bg-indigo-600 text-white rounded-xl px-5 py-2.5 text-sm font-bold hover:bg-indigo-700">Enviar</button>
+      <input id="inputMsg" oninput="alEscribirMensaje()" autocomplete="off" maxlength="1000" placeholder="Escribí un mensaje de texto (sin links)..." class="flex-1 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:border-indigo-500">
+      <button id="btnEnviarMsg" class="bg-indigo-600 text-white rounded-xl px-5 py-2.5 text-sm font-bold hover:bg-indigo-700">Enviar</button>
     </form>
   </section>`;
 
   actualizarListaMensajes();
 }
 
+function alEscribirMensaje() {
+  if (!canalMensajes || !salaActual || parejaAbandono) return;
+  const ahora = Date.now();
+  if (ahora - ultimoEnvioTyping > 700) {
+    ultimoEnvioTyping = ahora;
+    canalMensajes.send({
+      type: "broadcast",
+      event: "typing",
+      payload: { username: perfil.username }
+    });
+  }
+}
+
 function actualizarListaMensajes() {
   const box = document.getElementById("mensajes");
   if (!box) return;
+
+  const avisoYaExiste = document.getElementById("avisoAbandonoSala")?.outerHTML || "";
 
   box.innerHTML = mensajesChat.map(m => {
     const esMio = m.emisor === perfil.username;
     return `
       <div class="flex ${esMio ? "justify-end" : "justify-start"}">
-        <div class="max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${esMio ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-900"}">
+        <div class="max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-sm break-words ${esMio ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-900"}">
           ${escaparHTML(m.contenido)}
         </div>
       </div>`;
-  }).join("");
+  }).join("") + avisoYaExiste;
 
   box.scrollTop = box.scrollHeight;
 }
 
 async function enviarMensaje(e) {
   e.preventDefault();
+  if (parejaAbandono) return;
   const input = document.getElementById("inputMsg");
   const aviso = document.getElementById("avisoLink");
   const texto = input.value.trim();
   if (!texto || !salaActual) return;
 
   if (contieneEnlace(texto)) {
+    aviso.textContent = "No está permitido enviar enlaces o URLs en Campux.";
     aviso.classList.remove("hidden");
     return;
   }
@@ -816,6 +997,8 @@ async function enviarMensaje(e) {
 
   if (error) {
     console.error(error);
+    input.value = texto; // no perder el mensaje si falló
+    aviso.textContent = "No se pudo enviar el mensaje. Probá de nuevo.";
     aviso.classList.remove("hidden");
     return;
   }
@@ -833,11 +1016,13 @@ async function pedirSiguiente() {
     if (btn) btn.textContent = "¿Confirmar?";
     setTimeout(() => {
       confirmandoSiguiente = false;
-      if (btn) btn.textContent = "Siguiente";
+      const b = document.getElementById("btnSiguiente");
+      if (b) b.textContent = "Siguiente";
     }, 3500);
     return;
   }
   confirmandoSiguiente = false;
+  await emitirSalidaExplicita();
   await limpiarSuscripciones();
   salaActual = null;
   parejaActual = null;
@@ -848,25 +1033,38 @@ async function reportarUsuario() {
   if (!parejaActual) return;
   const reportadoUser = parejaActual.username;
 
-  await db.from("reportes").insert({
-    reportado: reportadoUser,
-    reportante: perfil.username,
-    motivo: "Reporte desde sala de chat"
-  });
+  // Evita que la misma persona reporte varias veces y bloquee sola a alguien
+  const { data: yaReporto } = await db
+    .from("reportes")
+    .select("id")
+    .eq("reportado", reportadoUser)
+    .eq("reportante", perfil.username)
+    .limit(1);
+
+  if (!yaReporto || yaReporto.length === 0) {
+    const { error: errInsert } = await db.from("reportes").insert({
+      reportado: reportadoUser,
+      reportante: perfil.username,
+      motivo: "Reporte desde sala de chat"
+    });
+    if (errInsert) console.error(errInsert);
+  }
 
   const { count } = await db
     .from("reportes")
     .select("*", { count: "exact", head: true })
     .eq("reportado", reportadoUser);
 
-  if (count >= 3) {
-    await db
+  if ((count || 0) >= 3) {
+    const { error: errBloq } = await db
       .from("usuarios")
       .update({ bloqueado: true })
       .eq("username", reportadoUser);
+    if (errBloq) console.error(errBloq);
   }
 
   alert(`Reportaste y bloqueaste a ${reportadoUser}. Se cortó el chat.`);
+  await emitirSalidaExplicita();
   await limpiarSuscripciones();
   salaActual = null;
   parejaActual = null;
