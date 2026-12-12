@@ -39,8 +39,18 @@
     }
   </style>
 </head>
-<body class="min-h-screen">
-  <main id="app" class="max-w-3xl mx-auto px-4 py-6"></main>
+<body class="min-h-screen flex flex-col">
+  <main id="app" class="flex-1 w-full max-w-3xl mx-auto px-4 py-6"></main>
+
+  <footer class="max-w-3xl w-full mx-auto px-4 pb-6 pt-2 text-center text-xs text-slate-500">
+    <div class="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-white/80 border border-slate-200/80 rounded-full px-4 py-2 shadow-sm">
+      <a href="https://x.com/CampuxUni" target="_blank" rel="noopener noreferrer" class="font-semibold text-indigo-700 hover:underline">X (@CampuxUni)</a>
+      <span>·</span>
+      <a href="https://cafecito.app/campuxuniversitarios" target="_blank" rel="noopener noreferrer" class="font-semibold text-amber-700 hover:underline">Invitame un cafecito</a>
+      <span>·</span>
+      <a href="mail:campuxsoporte@gmail.com" class="font-semibold text-slate-700 hover:underline">Soporte</a>
+    </div>
+  </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="./app.js"></script>
