@@ -9,12 +9,14 @@
     body {
       background: linear-gradient(135deg, #fdfbf7 0%, #f4f1ff 50%, #eefbf7 100%);
       color: #1e1b4b;
+      transition: background 0.25s ease, color 0.25s ease;
     }
     .card {
       background: rgba(255, 255, 255, 0.94);
       border: 1px solid #e5e7eb;
       border-radius: 24px;
       box-shadow: 0 10px 25px -5px rgba(79, 70, 229, 0.06);
+      transition: background 0.25s ease, border-color 0.25s ease;
     }
     .tag {
       border: 1.5px solid #ddd6fe;
@@ -37,18 +39,147 @@
       color: #fff;
       border-color: #f43f5e;
     }
+
+    /* Hora en mensajes */
+    .msg-time {
+      display: inline-block;
+      font-size: 0.68rem;
+      opacity: 0.7;
+      margin-left: 0.45rem;
+      vertical-align: bottom;
+    }
+
+    /* ==================== MODO OSCURO ==================== */
+    body.dark-mode {
+      background: linear-gradient(135deg, #0b0f19 0%, #13182b 50%, #0f172a 100%);
+      color: #e2e8f0;
+    }
+    body.dark-mode .card,
+    body.dark-mode .top-bar-pill,
+    body.dark-mode .footer-pill,
+    body.dark-mode #chat-history-panel {
+      background: rgba(17, 24, 39, 0.95) !important;
+      border-color: #334155 !important;
+      color: #f1f5f9 !important;
+      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.45);
+    }
+    /* Adaptación automática de utilidades claras dentro de #app */
+    body.dark-mode #app .bg-white,
+    body.dark-mode #app .bg-white\/90,
+    body.dark-mode #app .bg-white\/80,
+    body.dark-mode #app .bg-slate-50,
+    body.dark-mode #app .bg-slate-100,
+    body.dark-mode #app .bg-indigo-50 {
+      background-color: #1e293b !important;
+      color: #f1f5f9 !important;
+    }
+    body.dark-mode #app .text-slate-900,
+    body.dark-mode #app .text-slate-800,
+    body.dark-mode #app .text-slate-700,
+    body.dark-mode #app .text-indigo-950,
+    body.dark-mode #app .text-indigo-900 {
+      color: #f1f5f9 !important;
+    }
+    body.dark-mode #app .text-slate-600,
+    body.dark-mode #app .text-slate-500 {
+      color: #94a3b8 !important;
+    }
+    body.dark-mode #app .border-slate-200,
+    body.dark-mode #app .border-slate-300,
+    body.dark-mode #app .border-indigo-100,
+    body.dark-mode #app .border-indigo-200 {
+      border-color: #334155 !important;
+    }
+    body.dark-mode #app input,
+    body.dark-mode #app select,
+    body.dark-mode #app textarea {
+      background-color: #0f172a !important;
+      color: #f8fafc !important;
+      border-color: #334155 !important;
+    }
+    body.dark-mode .tag {
+      background: #1e1b4b;
+      border-color: #4338ca;
+      color: #e0e7ff;
+    }
+    body.dark-mode .tag:hover {
+      background: #312e81;
+    }
+    body.dark-mode .tag.active {
+      background: #6366f1;
+      border-color: #6366f1;
+      color: #ffffff;
+    }
+    body.dark-mode .tag-no-books.active {
+      background: #e11d48;
+      border-color: #e11d48;
+      color: #ffffff;
+    }
+    body.dark-mode .footer-pill a.text-indigo-700 { color: #818cf8 !important; }
+    body.dark-mode .footer-pill a.text-amber-700 { color: #fbbf24 !important; }
+    body.dark-mode .footer-pill a.text-slate-700 { color: #cbd5e1 !important; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col">
+
+  <!-- Barra superior de controles globales (Historial + Modo Oscuro) -->
+  <header class="w-full max-w-3xl mx-auto px-4 pt-4">
+    <div class="top-bar-pill flex items-center justify-between gap-2 bg-white/85 border border-slate-200/80 rounded-full px-4 py-2 shadow-sm">
+      <span class="text-xs font-bold tracking-tight text-indigo-600 dark:text-indigo-400">Campux · v1.2</span>
+      <div class="flex items-center gap-2">
+        <button
+          id="btn-history"
+          type="button"
+          class="text-xs font-semibold px-3 py-1.5 rounded-full border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 transition cursor-pointer"
+        >
+          💬 Chats viejos
+        </button>
+        <button
+          id="theme-toggle"
+          type="button"
+          aria-label="Cambiar modo oscuro"
+          class="text-xs font-semibold px-3 py-1.5 rounded-full border border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200 transition cursor-pointer"
+        >
+          🌙 Modo oscuro
+        </button>
+      </div>
+    </div>
+
+    <!-- Panel desplegable de chats viejos (oculto por defecto) -->
+    <section
+      id="chat-history-panel"
+      class="hidden mt-3 card p-4"
+      aria-label="Historial de conversaciones"
+    >
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-sm font-bold">Tus chats anteriores</h2>
+        <button
+          id="btn-close-history"
+          type="button"
+          onclick="document.getElementById('chat-history-panel').classList.add('hidden')"
+          class="text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
+        >
+          Cerrar ✕
+        </button>
+      </div>
+      <p class="text-xs text-slate-500 mb-3">
+        Volvé a entrar a una sala anterior para revisar si te respondieron o seguir charlando.
+      </p>
+      <div id="chat-history-list" class="space-y-2 max-h-60 overflow-y-auto text-sm">
+        <p class="text-xs text-slate-400 italic">Todavía no tenés chats guardados en este dispositivo.</p>
+      </div>
+    </section>
+  </header>
+
   <main id="app" class="flex-1 w-full max-w-3xl mx-auto px-4 py-6"></main>
 
   <footer class="max-w-3xl w-full mx-auto px-4 pb-6 pt-2 text-center text-xs text-slate-500">
-    <div class="inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-white/80 border border-slate-200/80 rounded-full px-4 py-2 shadow-sm">
+    <div class="footer-pill inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-white/80 border border-slate-200/80 rounded-full px-4 py-2 shadow-sm">
       <a href="https://x.com/CampuxUni" target="_blank" rel="noopener noreferrer" class="font-semibold text-indigo-700 hover:underline">X (@CampuxUni)</a>
       <span>·</span>
       <a href="https://cafecito.app/campuxuniversitarios" target="_blank" rel="noopener noreferrer" class="font-semibold text-amber-700 hover:underline">Invitame un cafecito</a>
       <span>·</span>
-      <a href="mail:campuxsoporte@gmail.com" class="font-semibold text-slate-700 hover:underline">Soporte</a>
+      <a href="mailto:campuxsoporte@gmail.com" class="font-semibold text-slate-700 hover:underline">Soporte</a>
     </div>
   </footer>
 
