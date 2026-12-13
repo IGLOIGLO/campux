@@ -63,6 +63,16 @@ let timerEscribiendo = null;
 let ultimoEnvioTyping = 0;
 let parejaVistoEnPresence = false;
 
+// [v1.2] Estado nuevo: aviso de entrada, avisos de sistema y notificaciones de pestaña
+let parejaEnLinea = false;            // true mientras la otra persona está presente en la sala
+let presenceInicializado = false;     // distingue el primer "sync" de las entradas posteriores
+let avisosSistema = [];               // avisos discretos mostrados dentro del chat
+let mensajesNoLeidos = 0;             // contador de mensajes nuevos con la pestaña oculta
+const TITULO_ORIGINAL = "Campux · Chat universitario de Argentina";
+const CLAVE_TEMA = "campux_theme";
+const CLAVE_HISTORIAL = "campux_chat_history";
+const MAX_HISTORIAL = 50;             // tope de salas guardadas en localStorage
+
 function obtenerAreaDeCarrera(carreraNombre, areaManual) {
   if (areaManual) return areaManual;
   for (const [area, lista] of Object.entries(carreras)) {
@@ -105,6 +115,310 @@ async function limpiarSuscripciones() {
     await db.removeChannel(c);
   }
   parejaVistoEnPresence = false;
+  parejaEnLinea = false; // [v1.2]
+  presenceInicializado = false; // [v1.2]
+}
+
+// ============================================================
+// [v1.2] 1. MODO OSCURO (#theme-toggle)
+// ============================================================
+function aplicarTema(oscuro) {
+  document.body.classList.toggle("dark-mode", oscuro);
+  const btn = document.getElementById("theme-toggle");
+  if (btn) btn.textContent = oscuro ? "☀️ Modo claro" : "🌙 Modo oscuro";
+}
+
+function initTema() {
+  let guardado = null;
+  try { guardado = localStorage.getItem(CLAVE_TEMA); } catch (e) { console.error(e); }
+  aplicarTema(guardado === "dark");
+
+  const btn = document.getElementById("theme-toggle");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const oscuro = !document.body.classList.contains("dark-mode");
+    aplicarTema(oscuro);
+    try { localStorage.setItem(CLAVE_TEMA, oscuro ? "dark" : "light"); } catch (e) { console.error(e); }
+  });
+}
+
+// ============================================================
+// [v1.2] 2. HORA EN CADA MENSAJE (HH:MM, 24h)
+// ============================================================
+function fechaDeMensaje(m) {
+  // Se calcula una sola vez por mensaje, así el respaldo new Date() no cambia entre renders
+  if (!m._fecha) {
+    const raw = m.created_at || m.creado_en;
+    let d = raw ? new Date(raw) : new Date();
+    if (isNaN(d.getTime())) d = new Date();
+    m._fecha = d;
+  }
+  return m._fecha;
+}
+
+function horaDeMensaje(m) {
+  const d = fechaDeMensaje(m);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+// [v1.2] Estilos mínimos para los elementos nuevos (hora del mensaje y panel de historial)
+function inyectarEstilosV12() {
+  if (document.getElementById("campux-v12-style")) return;
+  const st = document.createElement("style");
+  st.id = "campux-v12-style";
+  st.textContent = `
+    .msg-time { display: block; margin-top: 2px; font-size: 10px; line-height: 1; opacity: .65; text-align: right; }
+    .aviso-sistema { user-select: none; }
+  `;
+  document.head.appendChild(st);
+}
+
+// ============================================================
+// [v1.2] 3. AVISOS DE SISTEMA (entrada de la otra persona)
+// ============================================================
+function agregarAvisoSistema(texto) {
+  avisosSistema.push({ texto, ts: Date.now() });
+  actualizarListaMensajes();
+}
+
+function reactivarChatPorReconexion() {
+  // Si la otra persona había salido y vuelve a la sala, se rehabilita el envío
+  parejaAbandono = false;
+  document.getElementById("avisoAbandonoSala")?.remove();
+  const input = document.getElementById("inputMsg");
+  const btnEnviar = document.getElementById("btnEnviarMsg");
+  if (input) {
+    input.disabled = false;
+    input.placeholder = "Escribí un mensaje de texto (sin links)...";
+  }
+  if (btnEnviar) {
+    btnEnviar.disabled = false;
+    btnEnviar.classList.remove("opacity-50", "cursor-not-allowed");
+  }
+}
+
+function avisarEntradaPareja(esPrimerSync) {
+  if (!salaActual || !parejaActual) return;
+  if (parejaAbandono) reactivarChatPorReconexion();
+  const nombre = parejaActual.nombre || "La otra persona";
+  agregarAvisoSistema(esPrimerSync ? `${nombre} ya está en la sala.` : `${nombre} entró a la sala.`);
+}
+
+// ============================================================
+// [v1.2] 4. NOTIFICACIÓN EN LA PESTAÑA DEL NAVEGADOR
+// ============================================================
+function sumarNoLeido() {
+  if (!document.hidden) return;
+  mensajesNoLeidos += 1;
+  document.title = `(${mensajesNoLeidos}) Campux`;
+}
+
+function initNotificacionesPestana() {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      mensajesNoLeidos = 0;
+      document.title = TITULO_ORIGINAL;
+    }
+  });
+}
+
+// ============================================================
+// [v1.2] 5. HISTORIAL DE CHATS (#btn-history, #chat-history-panel, #chat-history-list)
+// ============================================================
+function leerHistorial() {
+  try {
+    const raw = localStorage.getItem(CLAVE_HISTORIAL);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (e) {
+    console.error(e);
+    return [];
+  }
+}
+
+function guardarHistorial(lista) {
+  try {
+    const ordenada = [...lista]
+      .sort((a, b) => new Date(b.ultimaActividad) - new Date(a.ultimaActividad))
+      .slice(0, MAX_HISTORIAL);
+    localStorage.setItem(CLAVE_HISTORIAL, JSON.stringify(ordenada));
+  } catch (e) {
+    console.error(e);
+  }
+  refrescarPanelHistorialSiAbierto();
+}
+
+// Guarda (sin duplicar roomId) la sala en la que participa el usuario.
+// Ojo: se guarda un snapshot de la otra persona SIN datos secretos.
+function registrarSalaEnHistorial(salaId, otro, modo) {
+  if (!perfil || !otro) return;
+  const hist = leerHistorial();
+  const snapshot = {
+    username: otro.username,
+    nombre: otro.nombre,
+    edad: otro.edad,
+    carrera: otro.carrera,
+    area_carrera: otro.area_carrera,
+    universidad: otro.universidad,
+    tipo_institucion: otro.tipo_institucion,
+    intereses: otro.intereses || {}
+  };
+  const entrada = {
+    roomId: salaId,
+    yo: perfil.username,
+    username: otro.username,
+    nombre: otro.nombre,
+    carrera: otro.carrera,
+    universidad: otro.universidad,
+    modo: modo || "afinidad",
+    pareja: snapshot,
+    ultimaActividad: new Date().toISOString()
+  };
+  const idx = hist.findIndex(h => h.roomId === salaId);
+  if (idx >= 0) hist[idx] = { ...hist[idx], ...entrada };
+  else hist.push(entrada);
+  guardarHistorial(hist);
+}
+
+// Actualiza la fecha/hora de última actividad de una sala (mensaje enviado o recibido)
+function tocarHistorial(salaId) {
+  if (!salaId) return;
+  const hist = leerHistorial();
+  const item = hist.find(h => h.roomId === salaId);
+  if (!item) return;
+  item.ultimaActividad = new Date().toISOString();
+  guardarHistorial(hist);
+}
+
+function quitarDelHistorial(salaId) {
+  guardarHistorial(leerHistorial().filter(h => h.roomId !== salaId));
+}
+
+function formatearFechaHistorial(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${dd}/${mm} ${hh}:${mi}`;
+}
+
+function renderHistorial() {
+  const lista = document.getElementById("chat-history-list");
+  if (!lista) return;
+
+  if (!perfil) {
+    lista.innerHTML = `<p class="text-sm text-slate-500 p-3">Ingresá a tu perfil (o usá “Ya tengo cuenta”) para ver tu historial de chats.</p>`;
+    return;
+  }
+
+  const items = leerHistorial()
+    .filter(h => !h.yo || h.yo === perfil.username)
+    .sort((a, b) => new Date(b.ultimaActividad) - new Date(a.ultimaActividad));
+
+  if (items.length === 0) {
+    lista.innerHTML = `<p class="text-sm text-slate-500 p-3">Todavía no tenés chats guardados.</p>`;
+    return;
+  }
+
+  lista.innerHTML = items.map(h => `
+    <div class="history-item flex items-center gap-2 border border-slate-200 rounded-xl p-2 mb-2 bg-white hover:bg-indigo-50/60">
+      <button type="button" data-room-id="${escaparHTML(h.roomId)}" class="flex-1 text-left p-1">
+        <div class="font-semibold text-sm">${escaparHTML(h.nombre || "Sin nombre")} <span class="text-xs font-normal text-indigo-500">${escaparHTML(h.username || "")}</span></div>
+        <div class="text-xs text-slate-500">${escaparHTML([h.carrera, h.universidad].filter(Boolean).join(" · "))}</div>
+        <div class="text-[11px] text-slate-400">Última actividad: ${escaparHTML(formatearFechaHistorial(h.ultimaActividad))}</div>
+      </button>
+      <button type="button" data-del-room="${escaparHTML(h.roomId)}" title="Quitar del historial" class="text-slate-400 hover:text-rose-600 px-2 text-sm">✕</button>
+    </div>
+  `).join("");
+}
+
+function refrescarPanelHistorialSiAbierto() {
+  const panel = document.getElementById("chat-history-panel");
+  if (panel && !panel.classList.contains("hidden")) renderHistorial();
+}
+
+function cerrarPanelHistorial() {
+  document.getElementById("chat-history-panel")?.classList.add("hidden");
+}
+
+// Reconecta a una sala vieja: los mensajes se cargan desde Supabase dentro de entrarASala
+async function abrirChatDesdeHistorial(roomId) {
+  cerrarPanelHistorial();
+
+  if (!perfil) {
+    return alert("Ingresá a tu perfil primero (podés usar “Ya tengo cuenta”) para reabrir tus chats.");
+  }
+  const item = leerHistorial().find(h => h.roomId === roomId);
+  if (!item) return;
+  if (salaActual === roomId) return; // ya estás en esa sala
+
+  // Si estaba buscando en la cola, se cancela la búsqueda antes de entrar
+  if (miColaId) {
+    const colaId = miColaId;
+    miColaId = null;
+    await limpiarSuscripciones();
+    await db.from("cola_espera").delete().eq("id", colaId);
+  }
+  // Si estaba en otra sala, se avisa la salida antes de cambiar
+  if (salaActual) {
+    await emitirSalidaExplicita();
+  }
+
+  const { data: otro } = await db
+    .from("usuarios")
+    .select("*")
+    .eq("username", item.username)
+    .maybeSingle();
+
+  const pareja = otro || item.pareja;
+  if (!pareja) {
+    return alert("No pudimos recuperar ese chat.");
+  }
+  if (otro && otro.bloqueado) {
+    return alert("Esa cuenta fue suspendida por reportes de convivencia.");
+  }
+
+  // Respeta los reportes: no se reabre un chat con alguien que reportaste o que te reportó
+  const [{ data: yoReporte }, { data: meReporto }] = await Promise.all([
+    db.from("reportes").select("id").eq("reportante", perfil.username).eq("reportado", item.username).limit(1),
+    db.from("reportes").select("id").eq("reportante", item.username).eq("reportado", perfil.username).limit(1)
+  ]);
+  if ((yoReporte && yoReporte.length) || (meReporto && meReporto.length)) {
+    quitarDelHistorial(roomId);
+    return alert("Este chat ya no está disponible.");
+  }
+
+  await entrarASala(roomId, pareja, item.modo || "afinidad", true);
+}
+
+function initHistorial() {
+  const btn = document.getElementById("btn-history");
+  const panel = document.getElementById("chat-history-panel");
+  const lista = document.getElementById("chat-history-list");
+
+  if (btn && panel) {
+    btn.addEventListener("click", () => {
+      panel.classList.toggle("hidden");
+      if (!panel.classList.contains("hidden")) renderHistorial();
+    });
+  }
+
+  // Delegación de eventos: el contenido de la lista se re-renderiza seguido
+  if (lista) {
+    lista.addEventListener("click", (ev) => {
+      const del = ev.target.closest("[data-del-room]");
+      if (del) {
+        quitarDelHistorial(del.getAttribute("data-del-room"));
+        return;
+      }
+      const abrir = ev.target.closest("[data-room-id]");
+      if (abrir) {
+        abrirChatDesdeHistorial(abrir.getAttribute("data-room-id"));
+      }
+    });
+  }
 }
 
 // === 1. PANTALLA DE INICIO / ONBOARDING ===
@@ -800,7 +1114,26 @@ window.addEventListener("beforeunload", () => {
   }
 });
 
-async function entrarASala(salaId, otroUsuario, modo) {
+// [v1.2] Reemplaza la lista con lo que trae el servidor (polling), detectando mensajes nuevos de la otra persona
+function reemplazarMensajesDesdeServidor(ultimos) {
+  const idsPrevios = new Set(mensajesChat.map(m => m.id));
+  const fechasPrevias = new Map(mensajesChat.map(m => [m.id, m._fecha]));
+  const nuevosDelOtro = ultimos.filter(m => !idsPrevios.has(m.id) && m.emisor !== perfil.username);
+
+  // Conserva la hora ya calculada de los mensajes que ya teníamos
+  ultimos.forEach(m => {
+    const f = fechasPrevias.get(m.id);
+    if (f) m._fecha = f;
+  });
+
+  mensajesChat = ultimos;
+  nuevosDelOtro.forEach(() => sumarNoLeido());
+  if (nuevosDelOtro.length) tocarHistorial(salaActual);
+  actualizarListaMensajes();
+}
+
+// [v1.2] Nuevo parámetro desdeHistorial: true cuando se reabre una sala guardada
+async function entrarASala(salaId, otroUsuario, modo, desdeHistorial = false) {
   await limpiarSuscripciones();
   salaActual = salaId;
   parejaActual = otroUsuario;
@@ -808,6 +1141,15 @@ async function entrarASala(salaId, otroUsuario, modo) {
   confirmandoSiguiente = false;
   parejaAbandono = false;
   parejaVistoEnPresence = false;
+  parejaEnLinea = false;          // [v1.2]
+  presenceInicializado = false;   // [v1.2]
+  avisosSistema = [];             // [v1.2]
+  mensajesNoLeidos = 0;           // [v1.2]
+  document.title = TITULO_ORIGINAL; // [v1.2]
+
+  // [v1.2] Guarda/actualiza la sala en el historial local y cierra el panel por si quedó abierto
+  registrarSalaEnHistorial(salaId, otroUsuario, modo);
+  cerrarPanelHistorial();
 
   const misTags = [...(intereses.libros || []), ...(intereses.peliculas || []), ...(intereses.hobbies || [])];
   const intOtro = otroUsuario.intereses || {};
@@ -817,6 +1159,15 @@ async function entrarASala(salaId, otroUsuario, modo) {
 
   renderChat(comunes, areaComun, modo);
 
+  // [v1.2] Aviso discreto al reabrir un chat viejo desde el historial
+  if (desdeHistorial) {
+    avisosSistema.push({
+      texto: "Reabriste un chat anterior. Si la otra persona no está conectada, verá tus mensajes cuando vuelva a abrirlo desde su historial.",
+      ts: Date.now()
+    });
+  }
+
+  // Carga los mensajes guardados de la sala (sirve tanto para salas nuevas como para las del historial)
   const { data: iniciales } = await db
     .from("mensajes")
     .select("*")
@@ -825,8 +1176,8 @@ async function entrarASala(salaId, otroUsuario, modo) {
 
   if (iniciales && iniciales.length > 0) {
     mensajesChat = iniciales;
-    actualizarListaMensajes();
   }
+  actualizarListaMensajes();
 
   canalMensajes = db
     .channel("sala_" + salaId, {
@@ -842,6 +1193,11 @@ async function entrarASala(salaId, otroUsuario, modo) {
           mensajesChat.push(payload.new);
           mostrarEscribiendo(false);
           actualizarListaMensajes();
+          // [v1.2] Notificación de pestaña + actividad del historial para mensajes de la otra persona
+          if (payload.new.emisor !== perfil.username) {
+            sumarNoLeido();
+            tocarHistorial(salaActual);
+          }
         }
       }
     )
@@ -871,9 +1227,18 @@ async function entrarASala(salaId, otroUsuario, modo) {
       const hayPareja = Boolean(state[parejaActual.username] && state[parejaActual.username].length > 0);
       if (hayPareja) {
         parejaVistoEnPresence = true;
-      } else if (parejaVistoEnPresence && !parejaAbandono) {
-        notificarParejaAbandono();
+        // [v1.2] Aviso de que la otra persona entró / ya estaba en la sala
+        if (!parejaEnLinea) {
+          parejaEnLinea = true;
+          avisarEntradaPareja(!presenceInicializado);
+        }
+      } else {
+        parejaEnLinea = false; // [v1.2]
+        if (parejaVistoEnPresence && !parejaAbandono) {
+          notificarParejaAbandono();
+        }
       }
+      presenceInicializado = true; // [v1.2]
     })
     .subscribe(async (status) => {
       if (status === "SUBSCRIBED" && canalMensajes) {
@@ -890,8 +1255,7 @@ async function entrarASala(salaId, otroUsuario, modo) {
       .order("creado_en", { ascending: true });
 
     if (ultimos && ultimos.length !== mensajesChat.length) {
-      mensajesChat = ultimos;
-      actualizarListaMensajes();
+      reemplazarMensajesDesdeServidor(ultimos); // [v1.2] antes: mensajesChat = ultimos; actualizarListaMensajes();
     }
   }, 2000);
 }
@@ -955,12 +1319,29 @@ function actualizarListaMensajes() {
 
   const avisoYaExiste = document.getElementById("avisoAbandonoSala")?.outerHTML || "";
 
-  box.innerHTML = mensajesChat.map(m => {
+  // [v1.2] Mezcla mensajes y avisos de sistema en orden cronológico
+  const items = [
+    ...mensajesChat.map(m => ({ tipo: "msg", ts: fechaDeMensaje(m).getTime(), m })),
+    ...avisosSistema.map(a => ({ tipo: "aviso", ts: a.ts, a }))
+  ].sort((x, y) => x.ts - y.ts);
+
+  box.innerHTML = items.map(it => {
+    if (it.tipo === "aviso") {
+      // [v1.2] Mensaje de sistema discreto (entrada de la otra persona, reapertura de historial)
+      return `
+      <div class="aviso-sistema my-2 text-center">
+        <span class="inline-block bg-slate-100 border border-slate-200 text-slate-500 text-[11px] px-3 py-1 rounded-full">
+          ${escaparHTML(it.a.texto)}
+        </span>
+      </div>`;
+    }
+    const m = it.m;
     const esMio = m.emisor === perfil.username;
     return `
       <div class="flex ${esMio ? "justify-end" : "justify-start"}">
         <div class="max-w-[78%] rounded-2xl px-4 py-2.5 text-sm shadow-sm break-words ${esMio ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-900"}">
           ${escaparHTML(m.contenido)}
+          <span class="msg-time">${horaDeMensaje(m)}</span>
         </div>
       </div>`;
   }).join("") + avisoYaExiste;
@@ -1007,6 +1388,7 @@ async function enviarMensaje(e) {
     mensajesChat.push(data);
     actualizarListaMensajes();
   }
+  tocarHistorial(salaActual); // [v1.2] actualiza la última actividad de la sala
 }
 
 async function pedirSiguiente() {
@@ -1032,6 +1414,7 @@ async function pedirSiguiente() {
 async function reportarUsuario() {
   if (!parejaActual) return;
   const reportadoUser = parejaActual.username;
+  const salaReportada = salaActual; // [v1.2]
 
   // Evita que la misma persona reporte varias veces y bloquee sola a alguien
   const { data: yaReporto } = await db
@@ -1064,11 +1447,26 @@ async function reportarUsuario() {
   }
 
   alert(`Reportaste y bloqueaste a ${reportadoUser}. Se cortó el chat.`);
+  quitarDelHistorial(salaReportada); // [v1.2] un chat reportado no queda en el historial
   await emitirSalidaExplicita();
   await limpiarSuscripciones();
   salaActual = null;
   parejaActual = null;
   renderLobby();
+}
+
+// [v1.2] Inicialización de los elementos del <header> (viven fuera de #app, no se destruyen al re-renderizar)
+function initV12() {
+  inyectarEstilosV12();
+  initTema();
+  initHistorial();
+  initNotificacionesPestana();
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initV12);
+} else {
+  initV12();
 }
 
 // Arrancar Campux
